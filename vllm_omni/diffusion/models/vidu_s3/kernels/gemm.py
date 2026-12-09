@@ -137,10 +137,17 @@ def _int8_matmul(quantized, scales, weight, weight_scale, output):
     n, groups = weight_scale.shape
     group_size = k // groups
     is_musa = quantized.device.type == "musa"
+    block_k = max(32, triton.next_power_of_2(group_size))
+    amd_options = {}
     if is_musa:
         block_m, block_n, block_k, warps, stages = 16, 128 if n >= 128 else 64, 64, 4, 1
+    elif current_omni_platform.is_rocm() and block_k <= 128:
+        amd_options = {"waves_per_eu": 2}
+        if min(m, n) < 128:
+            block_m, block_n, warps, stages = 16, 32, 2, 3
+        else:
+            block_m, block_n, warps, stages = (128, 256, 8, 2) if m * n >= (1 << 26) else (128, 128, 4, 2)
     else:
-        block_k = max(32, triton.next_power_of_2(group_size))
         block_m, block_n, warps, stages = 16, 64, 4, 2
         if min(m, n) >= 128 and block_k <= 128:
             block_m, block_n, warps = (128, 128, 8) if m * n >= (1 << 24) else (64, 128, 4)
@@ -162,6 +169,7 @@ def _int8_matmul(quantized, scales, weight, weight_scale, output):
         num_warps=warps,
         num_stages=stages,
         enable_fp_fusion=False,
+        **amd_options,
     )
 
 
